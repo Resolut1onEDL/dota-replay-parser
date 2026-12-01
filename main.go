@@ -2387,7 +2387,7 @@ func main() {
 		// v4.20.0: a team pressed the glyph; playerid_1 is the team
 		if m.GetType() == dota.DOTA_CHAT_MESSAGE_CHAT_MESSAGE_GLYPH_USED {
 			if team := glyphTeam(m.GetPlayerid_1()); team != "" && state.GameStartTime > 0 {
-				state.Obj.Glyphs = append(state.Obj.Glyphs, GlyphEvent{T: state.entityActual(), Team: team})
+				state.Obj.Glyphs = append(state.Obj.Glyphs, GlyphEvent{T: math.Round(state.entityActual()*10) / 10, Team: team})
 			}
 			return nil
 		}
@@ -3315,10 +3315,8 @@ func main() {
 					if repl, okR := e.GetUint32("m_hReplicatingOtherHeroModel"); okR && repl != 16777215 {
 						realHero = false
 					}
-					// v4.20.0: the real hero's handle, and the player's illusions with their source
-					if realHero {
-						state.Obj.heroHandle[playerIdx] = entityHandle(e)
-					} else if op&manta.EntityOpDeleted == 0 {
+					// v4.20.0: the player's illusions, for their source (objectives.go)
+					if !realHero && op&manta.EntityOpDeleted == 0 {
 						state.observeIllusion(e, playerIdx)
 					}
 					heroName := strings.TrimPrefix(className, "CDOTA_Unit_Hero_")

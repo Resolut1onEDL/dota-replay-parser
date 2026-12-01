@@ -11,7 +11,6 @@ package main
 
 import (
 	"math"
-	"slices"
 	"sort"
 	"strings"
 
@@ -38,12 +37,13 @@ type BuildingHP struct {
 	HP int `json:"hp"`
 }
 
-// HealSecond is the HP one healer restored to one hero with one ability or item within one game second
+// HealSecond is the HP one healer restored to one hero with a named ability or item within one game second
 // (combat-log heals). Src: the healer's slot — a summon's heal is its owner's, as heroHealing — else a src* code
-// (wide.go); Src == Dst is a self-heal (lifesteal, Magic Wand, Faerie Fire). Ill: the heal landed on Dst's
-// illusions, not on the hero (Voodoo Restoration on Phantom Lancer's copies) — Valve's heroHealing counts those too:
-// it is the sum over allied Dst ≠ Src. Heals the log gives no ability or item for are left out: in the replays
-// checked they were all self-heals, a third or more of every hero's healing, origin unknown.
+// (wide.go); Src == Dst is a self-heal with a named item or ability (Magic Wand, Faerie Fire, Mask of Madness).
+// Ill: the heal landed on Dst's illusions, not on the hero (Voodoo Restoration on Phantom Lancer's copies) —
+// Valve's heroHealing counts those too: it is the sum over allied Dst ≠ Src. Heals the log names no ability or
+// item for (dota_unknown) are left out: in the replays checked all of them were self-heals and they were 62–86 %
+// of all healing logged on heroes; what they are the log does not say, so a hero's full self-healing is not here.
 type HealSecond struct {
 	T      int    `json:"t"`
 	Src    int    `json:"src"`
@@ -56,8 +56,9 @@ type HealSecond struct {
 // IllusionDamageSecond is the damage a player's illusions dealt to one real enemy hero within one game second —
 // a part of the player's heroDamage (and of damageSeconds' rows with A = the player). A: the illusions' player
 // (whose hero they copy, or who controls another hero's copy). Src: the item or ability that made the illusions the
-// player had alive then (item_manta, grimstroke_dark_portrait…), when they all came from one; empty when the source
-// is not in the replay (an illusion rune's copies, Phantom Lancer's own) or several were alive.
+// player had alive then (item_manta, dark_seer_wall_of_replica, grimstroke_dark_portrait…; "rune" for an illusion
+// rune's copies), when they all came from one; empty when the replay does not name it (Phantom Lancer's own copies)
+// or copies of several sources were alive.
 type IllusionDamageSecond struct {
 	T   int    `json:"t"`
 	A   int    `json:"a"`
@@ -110,31 +111,38 @@ type illusionHit struct {
 	src     string
 }
 
-// illusionTrack is one illusion entity (a hero entity with m_hReplicatingOtherHeroModel set): its player, the
-// item or ability that made it (from the modifier its own hero put on it), and whether it is alive.
+// illusionTrack is one illusion entity (a hero entity with m_hReplicatingOtherHeroModel set). 7.42 reuses an
+// illusion entity: the same entity is a rune's copy, later a Manta copy. Each life starts with a new modifier_illusion
+// (its creation time is the life's birth, its duration the life's); the life's source is the modifier made with an
+// item or ability in the same tick and for the same duration (modifier_manta, Wall of Replica's, Dark Portrait's),
+// else "rune" when modifier_illusion's illusion_label is rune_N. Player -1 and alive false until its entity is seen:
+// the modifiers often come before the entity, in the same packet.
 type illusionTrack struct {
 	player int
-	src    string
 	alive  bool
+	born   float32 // modifier_illusion's creation time of the current life, 0 none yet
+	dur    float32
+	src    string
+	cands  []illusionCand // the newest modifiers made with an item or ability, at most maxIllusionCands
+	noted  float64        // when the track began (for dropping one whose entity never showed)
 }
+
+type illusionCand struct {
+	created, dur float32
+	src          string
+}
+
+const maxIllusionCands = 8
 
 // objTrack holds the v4.20.0 raw streams until the output is built.
 type objTrack struct {
-	buildings   map[int32]*buildingTrack
-	hpRows      []buildingHPRow // after the horn only
-	Heals       []healHit       // exported, as the next two: they can hold parked pregame stamps
-	IllusHits   []illusionHit
-	IllusKills  []IllusionKill
-	Glyphs      []GlyphEvent
-	illusions   map[uint32]*illusionTrack // entity handle → illusion
-	pendingMods map[uint32]pendingMod     // entity handle → a source-naming modifier that came before its entity
-	heroHandle  [10]uint32                // each player's real hero entity handle
-}
-
-type pendingMod struct {
-	t      float64
-	src    string
-	caster uint32
+	buildings  map[int32]*buildingTrack
+	hpRows     []buildingHPRow // after the horn only
+	Heals      []healHit       // exported, as the next two: they can hold parked pregame stamps
+	IllusHits  []illusionHit
+	IllusKills []IllusionKill
+	Glyphs     []GlyphEvent
+	illusions  map[uint32]*illusionTrack // entity handle → illusion
 }
 
 func entityHandle(e *manta.Entity) uint32 { return uint32(e.GetIndex()) | uint32(e.GetSerial())<<14 }
@@ -332,81 +340,91 @@ func floorSec(t float64) int { return int(math.Floor(t)) }
 
 // observeIllusion follows an illusion entity of a player: alive while m_lifeState is 0.
 func (s *ParserState) observeIllusion(e *manta.Entity, player int) {
-	o := &s.Obj
-	if o.illusions == nil {
-		o.illusions = make(map[uint32]*illusionTrack)
-	}
-	h := entityHandle(e)
-	il := o.illusions[h]
-	if il == nil {
-		il = &illusionTrack{player: player}
-		o.illusions[h] = il
-		if pm, ok := o.pendingMods[h]; ok {
-			o.nameIllusion(il, pm.src, pm.caster)
-			delete(o.pendingMods, h)
-		}
-	}
+	il := s.Obj.illusion(entityHandle(e), s.entityActual())
+	il.player = player
 	ls, ok := e.GetUint64("m_lifeState")
 	il.alive = !ok || ls == 0
 }
 
-// illusionModifier names an illusion's source from a modifier put on it: the first timed one (over 1 s) its player's
-// real hero put on it with an item or an ability — Manta Style's modifier_manta, Dark Portrait's. A buff an ally
-// casts on it, or an aura, has another caster or no duration. Copies with no such modifier stay without a source:
-// an illusion rune's (its modifier_rune_illusion sits on the hero), Phantom Lancer's own. The modifier often arrives
-// before the illusion's entity (same packet): it waits for it in pendingMods.
+// illusion is the track of an illusion entity, begun if new. Tracks whose entity never showed (the modifiers of
+// another unit made in its first packet) are dropped after 5 s once there are many.
+func (o *objTrack) illusion(h uint32, now float64) *illusionTrack {
+	if o.illusions == nil {
+		o.illusions = make(map[uint32]*illusionTrack)
+	}
+	if il := o.illusions[h]; il != nil {
+		return il
+	}
+	if len(o.illusions) > 512 {
+		for k, il := range o.illusions {
+			if il.player < 0 && now-il.noted > 5 {
+				delete(o.illusions, k)
+			}
+		}
+	}
+	il := &illusionTrack{player: -1, noted: now}
+	o.illusions[h] = il
+	return il
+}
+
+// illusionModifier passes an active modifier on a possible illusion to illusionEntry: modifier_illusion, or one
+// made with an item or ability for longer than an aura's 0.5 s.
 func (s *ParserState) illusionModifier(m *dota.CDOTAModifierBuffTableEntry) {
 	if m.GetEntryType() != dota.DOTA_MODIFIER_ENTRY_TYPE_DOTA_MODIFIER_ENTRY_TYPE_ACTIVE {
 		return
 	}
-	src, caster := s.modifierSource(m)
-	if src == "" {
-		return
-	}
-	o := &s.Obj
 	h := m.GetParent()
-	if il := o.illusions[h]; il != nil {
-		o.nameIllusion(il, src, caster)
+	known := s.Obj.illusions[h] != nil || s.Parser.FindEntityByHandle(uint64(h)) == nil
+	if mod, _ := s.Parser.LookupStringByIndex("ModifierNames", m.GetModifierClass()); mod == "modifier_illusion" {
+		s.Obj.illusionEntry(h, s.entityActual(), true, m.GetIllusionLabel(), m.GetCreationTime(), m.GetDuration(), "")
 		return
 	}
-	if s.Parser.FindEntityByHandle(uint64(h)) != nil {
-		return // an entity already seen that is no illusion
-	}
-	if o.pendingMods == nil {
-		o.pendingMods = make(map[uint32]pendingMod)
-	}
-	t := s.entityActual()
-	if len(o.pendingMods) > 256 {
-		for k, pm := range o.pendingMods {
-			if t-pm.t > 5 {
-				delete(o.pendingMods, k)
-			}
-		}
-	}
-	if _, have := o.pendingMods[h]; !have {
-		o.pendingMods[h] = pendingMod{t: t, src: src, caster: caster}
-	}
-}
-
-// modifierSource is the item or ability of a timed modifier a player's hero put on, and that hero; "" for any other.
-func (s *ParserState) modifierSource(m *dota.CDOTAModifierBuffTableEntry) (string, uint32) {
-	if m.GetDuration() <= 1 || m.GetCaster() == 0 || !slices.Contains(s.Obj.heroHandle[:], m.GetCaster()) {
-		return "", 0
+	if !known || m.GetAbility() == 0 || m.GetDuration() <= 0.5 {
+		return
 	}
 	ab := s.Parser.FindEntityByHandle(uint64(m.GetAbility()))
 	if ab == nil {
-		return "", 0
+		return
 	}
 	name := s.entityName(ab)
 	if name == "" && strings.HasPrefix(ab.GetClassName(), "CDOTA_Item_") {
 		name = normalizeEntityItemName(strings.TrimPrefix(ab.GetClassName(), "CDOTA_Item_"))
 	}
-	return name, m.GetCaster()
+	if name != "" {
+		s.Obj.illusionEntry(h, s.entityActual(), false, "", m.GetCreationTime(), m.GetDuration(), name)
+	}
 }
 
-// nameIllusion sets an illusion's source once, from a modifier its own player's hero put on.
-func (o *objTrack) nameIllusion(il *illusionTrack, src string, caster uint32) {
-	if il.src == "" && il.player >= 0 && il.player < 10 && caster != 0 && caster == o.heroHandle[il.player] {
+// illusionEntry takes one modifier on illusion h: modifier_illusion (isIllusion) begins a life when its creation
+// time is new; any other is a candidate source, src its item or ability. The life's source is the candidate made in
+// the same tick (one tick is 1/30 s) for the same duration — whichever of the two arrives first.
+func (o *objTrack) illusionEntry(h uint32, now float64, isIllusion bool, label string, created, dur float32, src string) {
+	il := o.illusion(h, now)
+	sameLife := func(c illusionCand) bool {
+		return math.Abs(float64(c.created-il.born)) <= 0.04 && math.Abs(float64(c.dur-il.dur)) <= 0.1
+	}
+	if isIllusion {
+		if created == il.born {
+			return
+		}
+		il.born, il.dur, il.src = created, dur, ""
+		for i := len(il.cands) - 1; i >= 0; i-- {
+			if sameLife(il.cands[i]) {
+				il.src = il.cands[i].src
+				break
+			}
+		}
+		if il.src == "" && strings.HasPrefix(label, "rune_") {
+			il.src = "rune"
+		}
+		return
+	}
+	c := illusionCand{created: created, dur: dur, src: src}
+	if len(il.cands) == maxIllusionCands {
+		il.cands = il.cands[1:]
+	}
+	il.cands = append(il.cands, c)
+	if il.born != 0 && il.src == "" && sameLife(c) {
 		il.src = src
 	}
 }
@@ -449,7 +467,7 @@ func (s *ParserState) recordIllusionKill(m *dota.CMsgDOTACombatLogEntry, t float
 	if a < 0 || a >= 10 || s.Players[a] == nil {
 		return
 	}
-	k := IllusionKill{T: t, A: a, Unit: strings.TrimPrefix(targetName, "npc_dota_"), Src: s.illusionSrc(a)}
+	k := IllusionKill{T: math.Round(t*10) / 10, A: a, Unit: strings.TrimPrefix(targetName, "npc_dota_"), Src: s.illusionSrc(a)}
 	if isRad, ok := buildingIsRadiant(targetName); ok && isLaneCreepName(targetName) && isRad == s.Players[a].IsRadiant {
 		k.Deny = true
 	}

@@ -109,17 +109,48 @@ func TestHealSeconds(t *testing.T) {
 	}
 }
 
-// v4.20.0: an illusion's source is set once, only from its own player's hero; a player's illusions name one source
-// only when every live one shares it.
+// v4.20.0: an illusion life's source is the modifier made with an item or ability in the tick its modifier_illusion
+// was made and for as long — whichever arrives first; a later buff of its own hero (Dark Seer's Ion Shell on a
+// Wall of Replica copy, 9016945136), an aura of the same tick or a debuff does not name it; a reused entity starts
+// a new life; an illusion rune's copy is named by its label.
 func TestIllusionSources(t *testing.T) {
-	o := &objTrack{heroHandle: [10]uint32{1: 111, 3: 333}}
-	il := &illusionTrack{player: 1, alive: true}
-	o.nameIllusion(il, "item_arcane_boots", 999) // an ally's buff
-	o.nameIllusion(il, "item_manta", 111)
-	o.nameIllusion(il, "item_black_king_bar", 111) // a later buff of his own does not rename it
-	if il.src != "item_manta" {
-		t.Errorf("source %q, want item_manta", il.src)
+	o := &objTrack{}
+	// Wall of Replica, 9016945136: the wall's modifier, modifier_illusion, then Ion Shell 2 s later
+	o.illusionEntry(1, 1053.6, false, "", 1212.700, 30, "dark_seer_wall_of_replica")
+	o.illusionEntry(1, 1053.6, true, "", 1212.700, 30, "")
+	o.illusionEntry(1, 1055.6, false, "", 1214.667, 26, "dark_seer_ion_shell")
+	if src := o.illusions[1].src; src != "dark_seer_wall_of_replica" {
+		t.Errorf("wall copy: %q", src)
 	}
+	// Manta, modifier_illusion first; an ally's aura (0.5 s is filtered before) and a same-tick debuff of another length
+	o.illusionEntry(2, 10, true, "manta_0", 500.0, 18, "")
+	o.illusionEntry(2, 10, false, "", 500.0, 4, "item_skadi")
+	if src := o.illusions[2].src; src != "" {
+		t.Errorf("a same-tick 4 s debuff named the copy: %q", src)
+	}
+	o.illusionEntry(2, 10, false, "", 500.0, 18, "item_manta")
+	o.illusionEntry(2, 11, false, "", 501.0, 12, "item_crimson_guard")
+	if src := o.illusions[2].src; src != "item_manta" {
+		t.Errorf("manta copy: %q", src)
+	}
+	// 7.42 reuses the entity: a rune's copy (label rune_0), then a Manta copy
+	o.illusionEntry(3, 20, true, "rune_0", 1945.433, 75, "")
+	if src := o.illusions[3].src; src != "rune" {
+		t.Errorf("rune copy: %q", src)
+	}
+	o.illusionEntry(3, 250, true, "manta_0", 2176.800, 18, "")
+	o.illusionEntry(3, 250, false, "", 2176.800, 18, "item_manta")
+	if src := o.illusions[3].src; src != "item_manta" {
+		t.Errorf("reused entity, manta life: %q", src)
+	}
+	// Phantom Lancer's own copy: no modifier names it
+	o.illusionEntry(4, 30, true, "", 800.0, 8, "")
+	o.illusionEntry(4, 30, false, "", 800.0, 1, "phantom_lancer_doppelwalk")
+	if src := o.illusions[4].src; src != "" {
+		t.Errorf("PL copy: %q", src)
+	}
+
+	il := &illusionTrack{player: 1, alive: true, src: "item_manta"}
 	s := &ParserState{Obj: objTrack{illusions: map[uint32]*illusionTrack{
 		10: il,
 		11: {player: 1, src: "item_manta", alive: true},
@@ -286,9 +317,35 @@ func TestObjectivesReplay(t *testing.T) {
 	}
 	t.Logf("%d heal rows, %d illusion damage rows, %d illusion kills, %d glyphs, %d wave rows",
 		len(got.HealSeconds), len(got.IllusionDamageSeconds), len(got.IllusionKills), len(got.GlyphEvents), len(got.LaneWaveTrack))
+	tenth := func(v float64) bool { return math.Abs(v*10-math.Round(v*10)) < 1e-6 }
 	for _, g := range got.GlyphEvents {
-		if g.Team != "radiant" && g.Team != "dire" || g.T < 0 {
+		if g.Team != "radiant" && g.Team != "dire" || g.T < 0 || !tenth(g.T) {
 			t.Errorf("glyph %+v", g)
+		}
+	}
+	for _, k := range got.IllusionKills {
+		if !tenth(k.T) {
+			t.Errorf("illusion kill time %v not to 0.1 s", k.T)
+		}
+	}
+	// 9016945136: Dark Seer's Wall of Replica copies were named after the Ion Shell and Surge he later put on them
+	if got.ID == 9016945136 {
+		named := 0
+		for _, x := range got.IllusionDamageSeconds {
+			if got.Players[x.A].HeroName == "Dark Seer" && x.Src != "" {
+				if x.Src != "dark_seer_wall_of_replica" {
+					t.Errorf("Dark Seer's copy hit at %d named %q", x.T, x.Src)
+				}
+				named++
+			}
+		}
+		for _, k := range got.IllusionKills {
+			if got.Players[k.A].HeroName == "Dark Seer" && k.Src != "" && k.Src != "dark_seer_wall_of_replica" {
+				t.Errorf("Dark Seer's copy kill at %.1f named %q", k.T, k.Src)
+			}
+		}
+		if named < 50 {
+			t.Errorf("%d of Dark Seer's copy hits name the wall", named)
 		}
 	}
 }
