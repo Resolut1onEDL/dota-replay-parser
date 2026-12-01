@@ -134,9 +134,8 @@ echo "  $PARSER_REPO/parser: $got ✓"
 
 step "4b/5 ResoAI-web parser/ (дашборды: GitHub Actions собирают парсер отсюда)"
 if [ -d "$WEB_DIR/parser" ]; then
-  for f in main.go main_test.go wide.go wide_test.go input.go items_constants.go go.mod go.sum; do
-    cp "$PARSER_REPO/$f" "$WEB_DIR/parser/$f"
-  done
+  # every Go file of the root package: a fixed list missed 4.20.0's new objectives.go and the copy did not build
+  cp "$PARSER_REPO"/*.go "$PARSER_REPO"/go.mod "$PARSER_REPO"/go.sum "$WEB_DIR/parser/"
   # go.mod replaces manta with the patched copy in third_party/ (fixed8 fix)
   rsync -a --delete "$PARSER_REPO/third_party/" "$WEB_DIR/parser/third_party/"
   # the fixtures main_test.go reads (4.14.0: testdata/lanes-9038946200.json, 88 KB): without them the copy's go test fails
