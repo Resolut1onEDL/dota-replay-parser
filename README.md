@@ -39,6 +39,12 @@ Stdout is the JSON output. Stderr carries progress logs. Exit code 0 = success.
   "damageSeconds":   [ { t, a, v, k, d } ]   // 4.9.0 wide export, see below
   "controlEvents":   [ { t, p, a, m, ab, stun, slow, on } ]
   "objectiveDamageSeconds": [ { t, a, o, d } ]  // players' damage to buildings, Roshan, Tormentors
+  "buildings":       [ { name, x, y, maxHp } ]  // 4.20.0, see below
+  "buildingHealth":  [ { t, b, hp } ]
+  "healSeconds":     [ { t, src, dst, by, amount, ill } ]
+  "illusionDamageSeconds": [ { t, a, v, d, src } ]
+  "illusionKills":   [ { t, a, unit, deny, src } ]
+  "glyphEvents":     [ { t, team } ]
   "parserVersion":   "<semver>"
 }
 ```
@@ -180,6 +186,54 @@ what changed meaning (the report: `audit/reports/2026-10-07-after.md`):
   4.11.0 in all 99, no audit field worse than the baseline; 23 bans a game
   (median), 21 % of them `player: -1` (a mark that did not wake with no
   player's unit within reach), camp tier unknown for 0.3 %. Parse time +~14 %.
+
+### 4.20.0 — buildings' HP, waves to the end, healing, illusions, neutral items, glyphs
+
+For the «Объекты» research of roles 2–5 and the founder's fight and item
+questions (ResoAI-web `specs/2026-12-01-parser-objectives.md`). All new fields
+are additive (`objectives.go`); the only old field that changes is
+`laneWaveTrack`, which now runs to the end.
+
+- `buildings` `[{name, x, y, maxHp}]`: every tower, barracks and ancient once;
+  `name` is `buildingKills`' unit name without `npc_dota_` (a side's two tier-4
+  towers share `goodguys_tower4`, the cell tells them apart). 7.41 replays carry
+  no unit-name index on buildings: the name comes from the entity name
+  (`good_rax_melee_mid` → `goodguys_melee_rax_mid`).
+- `buildingHealth` `[{t, b, hp}]`: a building's HP at the end of game second
+  `t`, written only when it changed, at most one row per building and second;
+  `b` indexes `buildings`. Before its first row a building stands at `maxHp`; a
+  destroyed one ends on 0, within a second of its `buildingKills` entry.
+- `laneWaveTrack`: one row a second to 12:00 as before, **then one row every
+  2 s** (722, 724, …): after 12:00 odd seconds have no row. Same 18 numbers.
+- `healSeconds` `[{t, src, dst, by, amount, ill?}]`: HP a healer restored to a
+  hero with a named ability or item within a second; `ill: 1` = on the hero's
+  illusions. The sum over allied `dst ≠ src` is `heroHealing` exactly. Heals the
+  log names nothing for (`dota_unknown`, all self-heals, 62–86 % of the healing
+  logged on heroes) are left out, so a hero's full self-healing is not here.
+- `illusionDamageSeconds` `[{t, a, v, d, src?}]` and `illusionKills`
+  `[{t, a, unit, deny?, src?}]`: illusions' hero damage and creep last hits apart
+  from their hero. `src` is the item or ability of the modifier made in the same
+  tick and for as long as the copy's `modifier_illusion` (`item_manta`,
+  `dark_seer_wall_of_replica`, `grimstroke_dark_portrait`), `rune` for an
+  illusion rune's copy; empty when the replay names none (Phantom Lancer's own
+  copies) or copies of several sources were alive. 7.42 reuses an illusion
+  entity (a rune's copy, later a Manta copy): each `modifier_illusion` starts a
+  new life. `illusionKills` carries no gold — the combat log does not tie a gold
+  entry to the creep.
+- `players[].stats.neutralTimeline` `[{t, item, enh}]`: the neutral item (slot
+  16) and its enhancement (slot 17, e.g. `item_enhancement_greedy`) on every
+  change; the last row's item is `neutralName`.
+- `glyphEvents` `[{t, team}]`: glyph presses (Valve's announcement).
+- Not shipped: when a hero is visible to the enemy. `m_iTaggedAsVisibleByTeam`
+  is not networked in 7.42 replays (absent from the hero serializer).
+- Re-parse: `fly.toml` runs it on 4 machines (half 4.19.0's write rate) with a
+  720-minute runtime, so the vault finishes in one pass.
+- Audit set (99 matches): no field worse than the baseline; every match
+  byte-identical to 4.19.0 outside the new fields, and 4.19.0's
+  `laneWaveTrack` is the first 721 rows of 4.20.0's. Output +5.6–10.6 % (gzip
+  +6–10 %) on five games; parse time +2 %. `TestObjectivesReplay`
+  (`OBJ_REPLAY`) passes on 9107641265, 9107983470, 9109105100, 9023339084 and
+  9016945136.
 
 ### 4.19.0 — cooldown timeline
 

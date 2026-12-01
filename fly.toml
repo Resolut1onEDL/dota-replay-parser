@@ -16,9 +16,13 @@ primary_region = "arn"
   # lead agent, student refresh) — 4.15.3 got 14 of 16; leave room for a deploy
   # elsewhere. A refused machine no longer stalls a run: the started workers
   # share its shard.
+  # 4.20.0: 4 workers, half the write rate of 4.19.0's run (~37 parses a minute on 8,
+  # the load the prod database restarted under on 2026-11-13, RESO-SYSTEM M41), and
+  # a runtime long enough to finish the vault (~12k games) in one pass (~11 h at
+  # ~18 a minute) rather than in 150-minute passes resumed by the daily maintain.
   REPARSE_AUTO = "1"
-  REPARSE_MACHINES = "8"
-  REPARSE_MAX_RUNTIME = "150m"
+  REPARSE_MACHINES = "4"
+  REPARSE_MAX_RUNTIME = "720m"
   RETENTION_APPLY = "0"
 
 [http_service]
