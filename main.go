@@ -20,7 +20,7 @@ import (
 // `parser --version` for distribution tooling (parse-service /healthz,
 // companion/uploader bin verification, scripts/release-sync.sh), and must
 // match the release tag (vX.Y.Z) that ships the binaries.
-const parserVersion = "4.19.0"
+const parserVersion = "4.20.0"
 
 // ============= TYPES (Stratz-compatible + extras) =============
 
@@ -251,7 +251,8 @@ type PositionTrackRow struct {
 	P []int `json:"p"`
 }
 
-// v4.15.0: the lane waves, every game second from the horn to 12:00 (or the end), as they stood at its first tick.
+// v4.15.0: the lane waves, every game second from the horn to 12:00 (or the end), as they stood at its first tick;
+// v4.20.0: then every other game second (722, 724, …) to the end.
 // W: for each lane in turn — top, mid, bot (the lane a creep spawned for) — the radiant wave's front creep x, y and its
 // live creeps, then the dire wave's front x, y and its creeps: 18 numbers. The front is the creep furthest towards the
 // enemy base (radiant: the largest x+y, dire: the smallest — both run monotonically along every lane); x, y -1 when the
@@ -617,6 +618,7 @@ type PlayerStats struct {
 	Vitals    *Vitals    `json:"vitals,omitempty"`
 	ItemGains []ItemGain `json:"itemGains,omitempty"`
 	Inventory []InvRow   `json:"inventory,omitempty"` // v4.17.0
+	NeutralTimeline []NeutralRow `json:"neutralTimeline,omitempty"` // v4.20.0: neutral item and its enhancement
 }
 
 type Player struct {
@@ -706,7 +708,7 @@ type Match struct {
 	Teamfights      []Teamfight      `json:"teamfights,omitempty"`
 	PositionSamples []PositionSample `json:"positionSamples,omitempty"`
 	PositionTrack   []PositionTrackRow `json:"positionTrack,omitempty"` // v4.13.0: 1 Hz hero positions
-	LaneWaveTrack   []LaneWaveRow      `json:"laneWaveTrack,omitempty"` // v4.15.0: 1 Hz lane wave fronts, 0-12:00
+	LaneWaveTrack   []LaneWaveRow      `json:"laneWaveTrack,omitempty"` // v4.15.0: 1 Hz lane wave fronts, 0-12:00; v4.20.0: then every 2 s
 	Towers          []TowerCell        `json:"towers,omitempty"`        // v4.15.0: every tower's cell
 	SmokeEvents     []SmokeEvent     `json:"smokeEvents,omitempty"` // v4: group smoke detection
 	CampBlocks      []CampBlock      `json:"campBlocks,omitempty"`  // v4.6.0: laning camp-block war
@@ -716,6 +718,13 @@ type Match struct {
 	// players' damage to enemy buildings, Roshan and Tormentors per second (wide.go)
 	ObjectiveDamageSeconds []ObjectiveDamageSecond `json:"objectiveDamageSeconds,omitempty"`
 	ControlEvents  []ControlEvent  `json:"controlEvents,omitempty"`
+	// v4.20.0 (objectives.go): buildings' HP, healing, illusions apart from their heroes, glyph presses
+	Buildings             []Building             `json:"buildings,omitempty"`
+	BuildingHealth        []BuildingHP           `json:"buildingHealth,omitempty"`
+	HealSeconds           []HealSecond           `json:"healSeconds,omitempty"`
+	IllusionDamageSeconds []IllusionDamageSecond `json:"illusionDamageSeconds,omitempty"`
+	IllusionKills         []IllusionKill         `json:"illusionKills,omitempty"`
+	GlyphEvents           []GlyphEvent           `json:"glyphEvents,omitempty"`
 
 	Players []Player `json:"players"`
 	
@@ -1204,6 +1213,7 @@ type ParserState struct {
 	Players      [10]*PlayerState
 	DamageHits   []damageHit     // v4.9.0: every damage entry on a real hero → combatSeconds
 	ObjectiveHits []objectiveHit // every player's damage to enemy buildings, Roshan and Tormentors → objectiveDamageSeconds
+	Obj          objTrack       // v4.20.0: buildings' HP, heals, illusions, glyphs (objectives.go)
 	ModEvents    []ControlEvent // v4.9.0: control modifiers on real heroes
 	modActive    map[string]int  // "slot|modifier" → applications not yet removed
 	// v4.9.0: the spells each player holds stolen right now (Rubick), by their combat-log name —
@@ -2374,6 +2384,13 @@ func main() {
 				killer: int(m.GetPlayerid_1()), to: int(m.GetPlayerid_2()), value: int(m.GetValue())})
 			return nil
 		}
+		// v4.20.0: a team pressed the glyph; playerid_1 is the team
+		if m.GetType() == dota.DOTA_CHAT_MESSAGE_CHAT_MESSAGE_GLYPH_USED {
+			if team := glyphTeam(m.GetPlayerid_1()); team != "" && state.GameStartTime > 0 {
+				state.Obj.Glyphs = append(state.Obj.Glyphs, GlyphEvent{T: state.entityActual(), Team: team})
+			}
+			return nil
+		}
 		// v4.11.0: a Tormentor killed. A team the value does not name falls back to the killer's side.
 		if m.GetType() == dota.DOTA_CHAT_MESSAGE_CHAT_MESSAGE_MINIBOSS_KILL {
 			ev := tormentorKill(state.ActualGameSeconds(state.GameTime()), int32(m.GetValue()), m.GetPlayerid_1())
@@ -2407,6 +2424,12 @@ func main() {
 				Event:     kind,
 			})
 		}
+		return nil
+	})
+
+	// v4.20.0: the modifier that made each illusion names its item or ability (objectives.go)
+	p.OnModifierTableEntry(func(m *dota.CDOTAModifierBuffTableEntry) error {
+		state.illusionModifier(m)
 		return nil
 	})
 
@@ -2458,6 +2481,7 @@ func main() {
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_DEATH:
 			targetName := state.LookupName(m.GetTargetName())
 			attackerName := state.LookupName(m.GetAttackerName())
+			state.recordIllusionKill(m, actualTime, attackerName, targetName) // v4.20.0
 
 			// Deward attribution (v4.3.0): ward убит, если это не естественное
 			// истечение (attacker == target = ward "сам себя").
@@ -2749,6 +2773,7 @@ func main() {
 			damage := int(m.GetValue())
 			damageType := m.GetDamageType()
 			state.recordDamage(m, actualTime, attackerName, targetName, damage, damageType)
+			state.recordIllusionDamage(m, actualTime, attackerName, targetName, damage) // v4.20.0
 			if damage > 0 {
 				if owner := state.damageOwner(m, attackerName); owner >= 0 && owner < 10 && state.Players[owner] != nil {
 					if o := objectiveName(targetName, state.Players[owner].IsRadiant); o != "" {
@@ -2913,6 +2938,7 @@ func main() {
 			attackerName := state.LookupName(m.GetAttackerName())
 			targetName := state.LookupName(m.GetTargetName())
 			value := int(m.GetValue())
+			state.recordHeal(m, actualTime, attackerName, targetName, value) // v4.20.0
 			// v4.10.0: a summon's healing is its owner's (Juggernaut's Healing Ward: 0 → 7350, as Valve)
 			attackerIdx := state.damageOwner(m, attackerName)
 			targetIdx := heroNameToPlayerIndex(targetName, state)
@@ -3183,6 +3209,9 @@ func main() {
 			if cn == "CDOTA_BaseNPC_Creep_Lane" || cn == "CDOTA_BaseNPC_Creep_Siege" {
 				delete(state.LaneCreeps, e.GetIndex())
 			}
+			if strings.HasPrefix(cn, "CDOTA_Unit_Hero_") {
+				delete(state.Obj.illusions, entityHandle(e)) // v4.20.0
+			}
 			// v4.6.0: neutral creep removed ≈ died a few seconds ago (corpse
 			// decay lags the combat-log death by ~7.5s, measured). Its
 			// first-seen cell identifies the camp for pull detection.
@@ -3218,8 +3247,8 @@ func main() {
 			for t := state.entityActual(); float64(state.TrackNext) <= t; state.TrackNext++ {
 				state.PositionTrack = append(state.PositionTrack, trackRow(state, state.TrackNext))
 			}
-			// v4.15.0: the lane waves, the same seconds, to 12:00
-			for t := state.entityActual(); state.WaveNext <= laneWaveLast && float64(state.WaveNext) <= t; state.WaveNext++ {
+			// v4.15.0: the lane waves, the same seconds, to 12:00; v4.20.0: then every other second to the end
+			for t := state.entityActual(); float64(state.WaveNext) <= t; state.WaveNext = nextWaveSecond(state.WaveNext) {
 				state.LaneWaveTrack = append(state.LaneWaveTrack, waveRow(state, state.WaveNext))
 			}
 		}
@@ -3285,6 +3314,12 @@ func main() {
 					realHero := true
 					if repl, okR := e.GetUint32("m_hReplicatingOtherHeroModel"); okR && repl != 16777215 {
 						realHero = false
+					}
+					// v4.20.0: the real hero's handle, and the player's illusions with their source
+					if realHero {
+						state.Obj.heroHandle[playerIdx] = entityHandle(e)
+					} else if op&manta.EntityOpDeleted == 0 {
+						state.observeIllusion(e, playerIdx)
 					}
 					heroName := strings.TrimPrefix(className, "CDOTA_Unit_Hero_")
 					heroID := heroNameStringToID(heroName)
@@ -3628,9 +3663,8 @@ func main() {
 			}
 		}
 
-		// v4.15.0: the live lane creeps behind laneWaveTrack
-		if (className == "CDOTA_BaseNPC_Creep_Lane" || className == "CDOTA_BaseNPC_Creep_Siege") &&
-			state.GameStartTime > 0 && state.entityActual() <= laneWaveLast+1 {
+		// v4.15.0: the live lane creeps behind laneWaveTrack (v4.20.0: the whole game)
+		if (className == "CDOTA_BaseNPC_Creep_Lane" || className == "CDOTA_BaseNPC_Creep_Siege") && state.GameStartTime > 0 {
 			trackLaneCreep(state, e)
 		}
 
@@ -3655,6 +3689,11 @@ func main() {
 					}
 				}
 			}
+		}
+
+		// v4.20.0: every tower, barracks and ancient, and its HP over the game
+		if isBuildingClass(className) {
+			state.observeBuilding(e)
 		}
 
 		// v4.15.0: every tower's cell, captured once
@@ -5390,6 +5429,7 @@ func buildMatchOutput(state *ParserState, duration float64) Match {
 			Vitals:         ps.Wide.vitals(int(duration)),
 			ItemGains:      ps.Wide.ItemGains,
 			Inventory:      ps.Wide.Inventory,
+			NeutralTimeline: ps.Wide.Neutral,
 			CreepKills: CreepKillPhases{
 				LaneCreepsPre10:    ps.LaneCreepsPre10,
 				LaneCreeps10to25:   ps.LaneCreeps10to25,
@@ -5498,6 +5538,7 @@ func buildMatchOutput(state *ParserState, duration float64) Match {
 		}
 	}
 
+	buildings, buildingHP := buildingsOut(state.Obj.buildings, state.Obj.hpRows, int(duration))
 	return Match{
 		ID:                     state.MatchID,
 		GameMode:               state.GameMode,
@@ -5526,6 +5567,12 @@ func buildMatchOutput(state *ParserState, duration float64) Match {
 		DamageSeconds:          damageSeconds(state.DamageHits),
 		ObjectiveDamageSeconds: objectiveSeconds(state.ObjectiveHits),
 		ControlEvents:          state.ModEvents,
+		Buildings:              buildings,
+		BuildingHealth:         buildingHP,
+		HealSeconds:            healSeconds(state.Obj.Heals),
+		IllusionDamageSeconds:  illusionSeconds(state.Obj.IllusHits),
+		IllusionKills:          state.Obj.IllusKills,
+		GlyphEvents:            state.Obj.Glyphs,
 		Players:                players,
 		ParsedFromReplay:       true,
 		ParserVersion:          parserVersion,

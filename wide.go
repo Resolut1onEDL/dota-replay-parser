@@ -87,6 +87,15 @@ type invSlot struct {
 	cdEnd float64
 }
 
+// NeutralRow is a change of the hero's neutral item (slot 16) or of its enhancement (slot 17: the bonus picked with
+// the neutral item since 7.38) (v4.20.0): both as they stand from T on, "" for an empty slot. neutralName is only
+// the last row's item; the inventory timeline has slot 16 but not the enhancement.
+type NeutralRow struct {
+	T    float64 `json:"t"`
+	Item string  `json:"item,omitempty"`
+	Enh  string  `json:"enh,omitempty"`
+}
+
 type damageHit struct {
 	T          float64
 	A, V, K, D int
@@ -99,6 +108,7 @@ type wideTrack struct {
 	itemSeen                 map[uint32]int // item handle → charges last seen
 	Inventory                []InvRow
 	inv                      map[int]invSlot // slot → last written state
+	Neutral                  []NeutralRow    // v4.20.0
 }
 
 // invSlots are the slots the inventory timeline follows; 15 (the TP scroll) has its own tpTimeline.
@@ -126,6 +136,33 @@ func (w *wideTrack) recordSlot(t float64, slot int, item string, cdLeft float64)
 	}
 	w.inv[slot] = invSlot{item: item, cdEnd: cdEnd}
 	w.Inventory = append(w.Inventory, InvRow{T: math.Round(t*10) / 10, S: slot, Item: item, CDEnd: cdEnd})
+}
+
+// recordNeutral writes a neutral row when the neutral item or its enhancement differs from the last row.
+func (w *wideTrack) recordNeutral(t float64, item, enh string) {
+	if n := len(w.Neutral); n > 0 && w.Neutral[n-1].Item == item && w.Neutral[n-1].Enh == enh {
+		return
+	}
+	if len(w.Neutral) == 0 && item == "" && enh == "" {
+		return
+	}
+	w.Neutral = append(w.Neutral, NeutralRow{T: math.Round(t*10) / 10, Item: item, Enh: enh})
+}
+
+// slotItemName is the item in one of the hero's slots, "" for an empty slot.
+func (s *ParserState) slotItemName(e *manta.Entity, slot int) string {
+	handle, ok := e.GetUint32(fmt.Sprintf("m_hItems.%04d", slot))
+	if !ok || handle == 0 || handle >= 16777215 {
+		return ""
+	}
+	itemEnt := s.Parser.FindEntity(int32(handle & 0x3FFF))
+	if itemEnt == nil || !strings.HasPrefix(itemEnt.GetClassName(), "CDOTA_Item_") {
+		return ""
+	}
+	if name := s.itemEntityName(itemEnt); name != "" {
+		return name
+	}
+	return normalizeEntityItemName(strings.TrimPrefix(itemEnt.GetClassName(), "CDOTA_Item_"))
 }
 
 func damageSource(attackerName string, state *ParserState) int {
@@ -296,6 +333,7 @@ func (s *ParserState) sampleWide(e *manta.Entity, ps *PlayerState, t float64) {
 		}
 		w.recordSlot(t, slot, name, cdLeft)
 	}
+	w.recordNeutral(t, s.slotItemName(e, 16), s.slotItemName(e, 17))
 
 	if w.itemSeen == nil {
 		w.itemSeen = make(map[uint32]int)
