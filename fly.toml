@@ -20,9 +20,15 @@ primary_region = "arn"
   # the load the prod database restarted under on 2026-11-13, RESO-SYSTEM M41), and
   # a runtime long enough to finish the vault (~12k games) in one pass (~11 h at
   # ~18 a minute) rather than in 150-minute passes resumed by the daily maintain.
+  # After 4.20.0: 2 workers × 1 parse each = 2 writes at a time (was 4 × 2 = 8). The
+  # 4.20.0 run still restarted the prod database twice (2026-12-01 16:01, 2026-12-02
+  # 13:46 UTC): it ran out of memory — swap full, the VM restarted (RESO-SYSTEM M41,
+  # ResoAI-web specs/2026-12-06-reparse-db). ~5 a minute, ~13k games in ~45 h, so the
+  # runtime covers one pass.
   REPARSE_AUTO = "1"
-  REPARSE_MACHINES = "4"
-  REPARSE_MAX_RUNTIME = "720m"
+  REPARSE_MACHINES = "2"
+  REPARSE_PARALLEL = "1"
+  REPARSE_MAX_RUNTIME = "3000m"
   RETENTION_APPLY = "0"
 
 [http_service]
