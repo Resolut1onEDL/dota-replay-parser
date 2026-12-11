@@ -197,8 +197,9 @@ damage for it, and its kills left `killer: -1` in teamfights. Both hero tables
 Checked on match 9132218631 (Bex mid against Puck): Bex's `killEvents` 0 → 9 and
 `deathEvents` 0 → 10, as on the scoreboard; casts 0 → 127, purchases 7 → 29;
 teamfight kills with no killer 4 → 0; Puck's `laneDamageTakenPre5` 76 → 2596.
-Replays without the hero parse byte-identically. Re-parse the games with Bex
-played since 2026-12-10.
+Audit set (99 matches of 2026-10-07): no field worse than the baseline; 10 of
+them parsed by 4.20.0 and 4.20.1 give the same output apart from
+`parserVersion`. Re-parse the games with Bex played since 2026-12-10.
 
 ### 4.20.0 — buildings' HP, waves to the end, healing, illusions, neutral items, glyphs
 
