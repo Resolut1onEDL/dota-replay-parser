@@ -20,7 +20,7 @@ import (
 // `parser --version` for distribution tooling (parse-service /healthz,
 // companion/uploader bin verification, scripts/release-sync.sh), and must
 // match the release tag (vX.Y.Z) that ships the binaries.
-const parserVersion = "4.20.0"
+const parserVersion = "4.20.1"
 
 // ============= TYPES (Stratz-compatible + extras) =============
 
@@ -761,7 +761,7 @@ var heroNames = map[int32]string{
 	113: "Arc Warden", 114: "Monkey King", 119: "Dark Willow", 120: "Pangolier",
 	121: "Grimstroke", 123: "Hoodwink", 126: "Void Spirit", 128: "Snapfire", 129: "Mars",
 	135: "Dawnbreaker", 136: "Marci", 137: "Primal Beast", 138: "Muerta", 131: "Ringmaster",
-	145: "Kez", 155: "Largo",
+	145: "Kez", 150: "Bex & Bogg", 155: "Largo",
 }
 
 func getHeroName(heroID int) string {
@@ -4264,7 +4264,7 @@ var heroNpcNameToID = map[string]int{
 		"arc_warden": 113, "monkey_king": 114, "dark_willow": 119, "pangolier": 120,
 		"grimstroke": 121, "hoodwink": 123, "void_spirit": 126, "snapfire": 128, "mars": 129,
 		"dawnbreaker": 135, "marci": 136, "primal_beast": 137, "muerta": 138, "ringmaster": 131,
-		"kez": 145, "largo": 155,
+		"kez": 145, "bex": 150, "largo": 155,
 
 		// Class name format (normalized)
 		"shadowshaman": 27, "spiritbreaker": 71, "obsidiandestroyer": 76,
