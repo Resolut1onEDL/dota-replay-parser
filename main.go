@@ -20,7 +20,7 @@ import (
 // `parser --version` for distribution tooling (parse-service /healthz,
 // companion/uploader bin verification, scripts/release-sync.sh), and must
 // match the release tag (vX.Y.Z) that ships the binaries.
-const parserVersion = "4.20.1"
+const parserVersion = "4.21.0"
 
 // ============= TYPES (Stratz-compatible + extras) =============
 
@@ -708,6 +708,7 @@ type Match struct {
 	Teamfights      []Teamfight      `json:"teamfights,omitempty"`
 	PositionSamples []PositionSample `json:"positionSamples,omitempty"`
 	PositionTrack   []PositionTrackRow `json:"positionTrack,omitempty"` // v4.13.0: 1 Hz hero positions
+	CreepKillTrack  *CreepKillTrack    `json:"creepKillTrack,omitempty"` // v4.21.0: every creep a player killed (creepkills.go)
 	LaneWaveTrack   []LaneWaveRow      `json:"laneWaveTrack,omitempty"` // v4.15.0: 1 Hz lane wave fronts, 0-12:00; v4.20.0: then every 2 s
 	Towers          []TowerCell        `json:"towers,omitempty"`        // v4.15.0: every tower's cell
 	SmokeEvents     []SmokeEvent     `json:"smokeEvents,omitempty"` // v4: group smoke detection
@@ -1358,6 +1359,11 @@ type ParserState struct {
 	// neutrals and wards, joined to the camps' creeps (SpawnLives) and the dewards at the end
 	NeutDeaths []neutDeath
 	NeutGold   []goldTick // GOLD, reason 14 (neutral kill)
+	// v4.21.0 (creepkills.go): the kills behind creepKillTrack, the lane creeps' entity deaths, GOLD reason 13
+	CreepKills []creepKill
+	LaneDeaths []laneDeath
+	CreepGold  []goldTick
+	MidasGold  []goldTick // GOLD, reason 23 (Hand of Midas)
 	WardGold   []goldTick // GOLD, reason 20 (ward kill)
 	WardChats  []wardChat // CHAT_MESSAGE_OBSERVER_WARD_KILLED / _SENTRY_WARD_KILLED
 	StackIncrs     []stackIncr         // m_iCampsStacked increments (time+player)
@@ -2705,6 +2711,7 @@ func main() {
 				if isLaneCreep || isJungleCreep {
 					atkIdx := owner
 					if atkIdx >= 0 && atkIdx < 10 {
+						state.recordCreepKill(m, actualTime, atkIdx, attackerName, targetName) // v4.21.0
 						if isLaneCreep {
 							state.Players[atkIdx].LaneCreepKills++
 							if actualTime < 600 {
@@ -3087,12 +3094,18 @@ func main() {
 			if playerIdx >= 0 && playerIdx < 10 {
 				state.Players[playerIdx].Gold += gold
 			}
-			// v4.13.0: the gold of a neutral kill (14) and of a ward kill (20)
-			if (goldReason == 14 || goldReason == 20) && playerIdx >= 0 && playerIdx < 10 && state.GameStartTime > 0 {
+			// v4.13.0: the gold of a neutral kill (14) and of a ward kill (20); v4.21.0: of a lane creep kill (13) and of
+			// Hand of Midas (23)
+			if (goldReason == 13 || goldReason == 14 || goldReason == 20 || goldReason == 23) && playerIdx >= 0 && playerIdx < 10 && state.GameStartTime > 0 {
 				g := goldTick{t: actualTime, player: playerIdx, gold: gold}
-				if goldReason == 14 {
+				switch goldReason {
+				case 13:
+					state.CreepGold = append(state.CreepGold, g)
+				case 23:
+					state.MidasGold = append(state.MidasGold, g)
+				case 14:
 					state.NeutGold = append(state.NeutGold, g)
-				} else {
+				default:
 					state.WardGold = append(state.WardGold, g)
 				}
 			}
@@ -5557,6 +5570,7 @@ func buildMatchOutput(state *ParserState, duration float64) Match {
 		Teamfights:             detectTeamfights(state),
 		PositionSamples:        state.PositionSamples,
 		PositionTrack:          trackUntil(state.PositionTrack, int(duration)),
+		CreepKillTrack:         creepKillTrack(state),
 		LaneWaveTrack:          waveUntil(state.LaneWaveTrack, int(duration)),
 		Towers:                 towerCells(state.TowerCells),
 		SmokeEvents:            detectSmokeEvents(state),
@@ -6318,6 +6332,9 @@ func spawnLane(x, y float64) int {
 func trackLaneCreep(s *ParserState, e *manta.Entity) {
 	idx := e.GetIndex()
 	if ls, ok := e.GetUint64("m_lifeState"); ok && ls != 0 {
+		if s.LaneCreeps[idx] != nil {
+			s.recordLaneDeath(e) // v4.21.0: the first update that shows a tracked creep dying
+		}
 		delete(s.LaneCreeps, idx)
 		return
 	}
@@ -6433,11 +6450,13 @@ const (
 )
 
 // campKill is a camp creep's death as the combat log tells it: the owner of the unit that landed it (-1 no player's
-// unit, -2 the creep was not seen dying or no death of that tick matched), the tick, the gold Valve paid for it.
+// unit, -2 the creep was not seen dying or no death of that tick matched), the tick, the gold Valve paid for it, and
+// (v4.21.0) the death's index in NeutDeaths (-1 none).
 type campKill struct {
 	owner int
 	t     float64
 	gold  int
+	j     int
 }
 
 // campKills joins each camp creep's death (SpawnLives.killed) to the combat log's neutral death just before it: the
@@ -6447,7 +6466,7 @@ type campKill struct {
 func campKills(state *ParserState) []campKill {
 	out := make([]campKill, len(state.SpawnLives))
 	for li := range out {
-		out[li].owner = -2
+		out[li].owner, out[li].j = -2, -1
 	}
 	// every (creep, death) pair close enough in time, the best pairs taken first: a death goes to the creep its
 	// killer stood nearest, not to whichever creep of the tick came first
@@ -6486,7 +6505,7 @@ func campKills(state *ParserState) []campKill {
 			continue
 		}
 		used[pr.j] = true
-		out[pr.li] = campKill{owner: state.NeutDeaths[pr.j].owner, t: state.NeutDeaths[pr.j].t}
+		out[pr.li] = campKill{owner: state.NeutDeaths[pr.j].owner, t: state.NeutDeaths[pr.j].t, j: pr.j}
 	}
 	type key struct {
 		player int
@@ -6875,6 +6894,7 @@ type spawnLife struct {
 	woke     float64
 	killed   float64
 	kx, ky   float64
+	kf       [2]float64 // v4.21.0: its exact cell then (cellFine), for creepKillTrack
 	summoned bool
 }
 
@@ -6937,6 +6957,7 @@ func trackSpawnNeutral(state *ParserState, p *manta.Parser, e *manta.Entity) {
 			if cx, ok1 := e.GetUint64("CBodyComponent.m_cellX"); ok1 {
 				if cy, ok2 := e.GetUint64("CBodyComponent.m_cellY"); ok2 {
 					l.kx, l.ky = float64(cx), float64(cy)
+					l.kf = cellFine(e, cx, cy)
 				}
 			}
 		}
