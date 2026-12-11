@@ -142,6 +142,8 @@ func TestHeroNameStringToID(t *testing.T) {
 		{"Largo", 155},
 		{"kez", 145}, // real PlayerResource id (152 does not exist; was a map typo)
 		{"ringmaster", 131},
+		{"bex", 150}, // Bex & Bogg (npc_dota_hero_bex), Valve 2026-12-10
+		{"Bex", 150},
 		// unknown stays 0, never invented
 		{"totally_unknown_hero", 0},
 	}
@@ -219,6 +221,7 @@ func TestGetHeroNameNewHeroes(t *testing.T) {
 		{145, "Kez"}, // real id (152 never existed — old map typo)
 		{131, "Ringmaster"},
 		{155, "Largo"},
+		{150, "Bex & Bogg"}, // was "Hero_150" in match 9132218631
 		{9999, "Hero_9999"}, // unknown id keeps explicit fallback
 	}
 	for _, c := range cases {

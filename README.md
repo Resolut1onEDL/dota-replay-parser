@@ -187,6 +187,19 @@ what changed meaning (the report: `audit/reports/2026-10-07-after.md`):
   (median), 21 % of them `player: -1` (a mark that did not wake with no
   player's unit within reach), camp tier unknown for 0.3 %. Parse time +~14 %.
 
+### 4.20.1 — Bex & Bogg (hero 150)
+
+Valve added Bex & Bogg (`npc_dota_hero_bex`, id 150) on 2026-12-10. The parser
+knew neither its id nor its combat-log name: the player came out as `Hero_150`,
+and every combat-log line of the hero was dropped — no kills, deaths, casts or
+damage for it, and its kills left `killer: -1` in teamfights. Both hero tables
+(`heroNames`, `heroNpcNameToID`) now carry it; no other change.
+Checked on match 9132218631 (Bex mid against Puck): Bex's `killEvents` 0 → 9 and
+`deathEvents` 0 → 10, as on the scoreboard; casts 0 → 127, purchases 7 → 29;
+teamfight kills with no killer 4 → 0; Puck's `laneDamageTakenPre5` 76 → 2596.
+Replays without the hero parse byte-identically. Re-parse the games with Bex
+played since 2026-12-10.
+
 ### 4.20.0 — buildings' HP, waves to the end, healing, illusions, neutral items, glyphs
 
 For the «Объекты» research of roles 2–5 and the founder's fight and item
