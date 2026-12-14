@@ -36,6 +36,7 @@ Stdout is the JSON output. Stderr carries progress logs. Exit code 0 = success.
   "roshanKills":     [...]
   ...
   "positionTrack":   [ { t, p } ]            // 4.13.0: 1 Hz hero positions, see below
+  "creepKillTrack":  { camps, rows }         // 4.21.0: every creep a player killed, see below
   "damageSeconds":   [ { t, a, v, k, d } ]   // 4.9.0 wide export, see below
   "controlEvents":   [ { t, p, a, m, ab, stun, slow, on } ]
   "objectiveDamageSeconds": [ { t, a, o, d } ]  // players' damage to buildings, Roshan, Tormentors
@@ -186,6 +187,61 @@ what changed meaning (the report: `audit/reports/2026-10-07-after.md`):
   4.11.0 in all 99, no audit field worse than the baseline; 23 bans a game
   (median), 21 % of them `player: -1` (a mark that did not wake with no
   player's unit within reach), camp tier unknown for 0.3 %. Parse time +~14 %.
+
+### 4.21.0 — creep kill track
+
+For the farm route on the site — a player's own farming loop next to the best
+one (ResoAI-web `specs/2026-12-11-own-farm-loop.md`). Additive (`creepkills.go`);
+no old field changes. Games parsed before 4.21.0 have no `creepKillTrack`.
+
+- `creepKillTrack` `{camps, rows}`: every enemy lane creep and neutral a
+  player's unit killed. `camps` `[[x, y], …]` — the neutral camps' spawners
+  in cells, the order `rows` index. `rows` `[[t, slot, kind, camp, x, y, gold,
+  unit], …]` in time order:
+  - `t` — the combat-log second of the kill (the same axis as `positionTrack`),
+    to 0.1;
+  - `slot` — the player, as `creepKills` credits him (illusions, summons and
+    dominated units count as their owner);
+  - `kind` — 0 an enemy lane creep (siege included), 1 a neutral;
+  - `camp` — the neutral's camp by the spawner it came from; −1 for a lane
+    creep, or a neutral of no known camp;
+  - `x, y` — the creep's own cell where it died, to 0.1 (the combat log carries
+    no place: it is the creep entity's last cell); `−1, −1` when its death was
+    not seen on the entity;
+  - `gold` — the bounty that kill paid (gold reasons 13 lane, 14 neutral), or
+    for a creep Hand of Midas killed the Midas gold (reason 23). Several kills of
+    one kind in one tick share that tick's gold evenly, the remainder to the
+    first. Other bonuses (reasons 19, 22) are not counted;
+  - `unit` — 0 the hero himself (his attack or his spell, wherever it lands —
+    Powershot, a thrown Celestial Hammer), 1 his illusion, summon or dominated
+    unit.
+- Not rows: denies, and a neutral a player controlled when it died (the host of
+  Lifestealer's Infest, a dominated creep).
+- Limits: Meepo's clones and Arc Warden's Tempest Double are heroes in the
+  combat log — their kills are `unit: 0` though far from the hero's
+  `positionTrack` cell. Copies an enemy Dark Seer's Wall of Replica made of a
+  hero are credited to that hero, as in `creepKills`, with gold 0 (the game pays
+  nobody). A mud golem's shard gets the camp nearest to where it was first seen
+  (within 8 cells), as stack outcomes do.
+- Checked on five games — 9129824827 (the founder's Anti-Mage), 9116321057
+  (a pro game), 9096960307 (Storm Spirit mid), 9097289551 (Mars offlane),
+  9106614556 (Meepo) — against an independent dump of the replay's combat log
+  and creep entities: all 10,740 rows find the same creep's death (the same
+  player, within 0.034 s, the creep's cell within 0.071), and no kill is missing
+  but one Infest host. Gold equals the dump's in every (player, tick) group but
+  3, the flagbearer's bonus to an ally paid in the next tick. Per player and
+  phase (0–10, 10–25, 25+ min) the lane rows are `creepKills`' lane creeps less
+  the denies, the jungle rows its jungle creeps (one less where Lifestealer
+  infested a neutral). The founder's Anti-Mage: 470 rows, 38 of them his Manta
+  illusions' (`unit: 1`); every row of his more than 12 cells from his own
+  `positionTrack` cell is `unit: 1`. Output +3.5–5.6 % (gzip +5.2–7.4 %,
+  16–29 KB a game); parse time unchanged.
+- `TestCreepKillTrack` builds the joins on a synthetic state;
+  `TestCreepKillTrackReplay` (`CKT_REPLAY`) passes on the five games above.
+- Audit set (99 matches of 2026-10-07): no field worse than the baseline; every
+  match byte-identical to 4.20.1 outside `creepKillTrack` and `parserVersion`.
+  448–6,653 rows a game (median 1,439); output +4.7 % in all, gzip +3.6–9.5 %
+  a game (median +6.1 %, 16.9 KB; the longest game 71 KB).
 
 ### 4.20.1 — Bex & Bogg (hero 150)
 
