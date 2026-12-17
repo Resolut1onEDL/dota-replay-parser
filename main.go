@@ -20,7 +20,7 @@ import (
 // `parser --version` for distribution tooling (parse-service /healthz,
 // companion/uploader bin verification, scripts/release-sync.sh), and must
 // match the release tag (vX.Y.Z) that ships the binaries.
-const parserVersion = "4.21.0"
+const parserVersion = "4.21.1"
 
 // ============= TYPES (Stratz-compatible + extras) =============
 
@@ -639,6 +639,7 @@ type Player struct {
 	HeroDamage          int          `json:"heroDamage"`
 	TowerDamage         int          `json:"towerDamage"`
 	HeroHealing         int          `json:"heroHealing"`
+	HeroHealingSource   string       `json:"heroHealingSource,omitempty"`
 	Lane                int          `json:"lane"`     // 1=safe, 2=mid, 3=off, 4=jungle
 	Role                int          `json:"role"`     // 0=core, 1=support
 	Position            int          `json:"position"` // 1-5
@@ -2295,7 +2296,7 @@ func main() {
 		return
 	}
 	if len(os.Args) < 2 {
-		log.Fatal("Usage: dota-replay-parser <replay.dem> | --version")
+		log.Fatal("Usage: dota-replay-parser <replay.dem> [--scoreboard < match.json] | --version")
 	}
 
 	replayPath := os.Args[1]
@@ -2946,7 +2947,7 @@ func main() {
 			targetName := state.LookupName(m.GetTargetName())
 			value := int(m.GetValue())
 			state.recordHeal(m, actualTime, attackerName, targetName, value) // v4.20.0
-			// v4.10.0: a summon's healing is its owner's (Juggernaut's Healing Ward: 0 → 7350, as Valve)
+			// Credit a summon's logged heals to its owner. Passive regeneration can be absent (see scoreboard.go).
 			attackerIdx := state.damageOwner(m, attackerName)
 			targetIdx := heroNameToPlayerIndex(targetName, state)
 			// hero_healing = healing applied to *allied* heroes excluding self,
@@ -4204,6 +4205,9 @@ func main() {
 		}
 	}
 	match := buildMatchOutput(state, duration)
+	if len(os.Args) == 3 && os.Args[2] == "--scoreboard" {
+		applyScoreboard(&match, os.Stdin)
+	}
 
 	jsonData, err := json.MarshalIndent(match, "", "  ")
 	if err != nil {

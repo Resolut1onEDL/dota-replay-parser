@@ -41,7 +41,7 @@ type BuildingHP struct {
 // (combat-log heals). Src: the healer's slot — a summon's heal is its owner's, as heroHealing — else a src* code
 // (wide.go); Src == Dst is a self-heal with a named item or ability (Magic Wand, Faerie Fire, Mask of Madness).
 // Ill: the heal landed on Dst's illusions, not on the hero (Voodoo Restoration on Phantom Lancer's copies) —
-// Valve's heroHealing counts those too: it is the sum over allied Dst ≠ Src. Heals the log names no ability or
+// the combat-log sum counts those too. A supplied final scoreboard can differ from this sum. Heals the log names no ability or
 // item for (dota_unknown) are left out: in the replays checked all of them were self-heals and they were 62–86 %
 // of all healing logged on heroes; what they are the log does not say, so a hero's full self-healing is not here.
 type HealSecond struct {

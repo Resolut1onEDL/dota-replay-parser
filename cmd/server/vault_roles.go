@@ -48,7 +48,7 @@ func workerParse(ctx context.Context, r io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("unpack replay: %w", err)
 	}
 	defer os.Remove(demPath)
-	out, _, err := runParser(ctx, demPath)
+	out, _, err := runParser(ctx, demPath, nil)
 	if err != nil {
 		if parseExitFailure(ctx, err) {
 			return nil, fmt.Errorf("%w: %v", reparse.ErrParseFailed, err)

@@ -224,9 +224,15 @@ func reserveSlot(w http.ResponseWriter, r *http.Request) bool {
 	}
 }
 
-func runParser(ctx context.Context, demPath string) ([]byte, time.Duration, error) {
+func runParser(ctx context.Context, demPath string, scoreboard json.RawMessage) ([]byte, time.Duration, error) {
 	start := time.Now()
 	cmd := exec.CommandContext(ctx, parserBin, demPath)
+	// Only the compact match ID and ten final stat rows belong on this path.
+	// A missing or oversized supplement never prevents parsing a replay.
+	if len(scoreboard) > 0 && len(scoreboard) <= 16<<10 {
+		cmd.Args = append(cmd.Args, "--scoreboard")
+		cmd.Stdin = bytes.NewReader(scoreboard)
+	}
 	if vlt != nil {
 		// with the vault on the child sees only what it needs (no vault, Fly or
 		// GitHub secret); with it off the child inherits the env as it always did
@@ -253,13 +259,14 @@ func handleParse(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.Remove(demPath)
 	log.Printf("parse: received %d MB", size>>20)
-	serveParsed(r.Context(), w, demPath, 0)
+	serveParsed(r.Context(), w, demPath, 0, nil)
 }
 
 type valveReq struct {
-	MatchID int64 `json:"match_id"`
-	Cluster int   `json:"cluster"`
-	Salt    int64 `json:"salt"`
+	MatchID    int64           `json:"match_id"`
+	Cluster    int             `json:"cluster"`
+	Salt       int64           `json:"salt"`
+	Scoreboard json.RawMessage `json:"scoreboard,omitempty"`
 }
 
 func handleParseValve(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +341,7 @@ func handleParseValve(w http.ResponseWriter, r *http.Request) {
 	defer os.Remove(demPath)
 	dl := time.Since(dlStart)
 	log.Printf("parse-valve: downloaded+unpacked %d MB in %s", size>>20, dl.Round(time.Millisecond))
-	serveParsed(r.Context(), w, demPath, dl)
+	serveParsed(r.Context(), w, demPath, dl, req.Scoreboard)
 }
 
 type urlReq struct {
@@ -392,11 +399,11 @@ func handleParseURL(w http.ResponseWriter, r *http.Request) {
 	defer os.Remove(demPath)
 	dl := time.Since(dlStart)
 	log.Printf("parse-url: downloaded+unpacked %d MB in %s", size>>20, dl.Round(time.Millisecond))
-	serveParsed(r.Context(), w, demPath, dl)
+	serveParsed(r.Context(), w, demPath, dl, nil)
 }
 
-func serveParsed(ctx context.Context, w http.ResponseWriter, demPath string, download time.Duration) {
-	out, parseDur, err := runParser(ctx, demPath)
+func serveParsed(ctx context.Context, w http.ResponseWriter, demPath string, download time.Duration, scoreboard json.RawMessage) {
+	out, parseDur, err := runParser(ctx, demPath, scoreboard)
 	if err != nil {
 		log.Printf("parser failed: %v", err)
 		http.Error(w, `{"error":"parse_failed"}`, http.StatusUnprocessableEntity)

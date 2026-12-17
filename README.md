@@ -15,6 +15,8 @@ Used by:
 
 ```sh
 parser path/to/match.dem > match.json
+# Optional final scoreboard (OpenDota match JSON), supplied by the caller.
+parser path/to/match.dem --scoreboard < match.opendota.json > match.json
 ```
 
 Stdout is the JSON output. Stderr carries progress logs. Exit code 0 = success.
@@ -188,6 +190,21 @@ what changed meaning (the report: `audit/reports/2026-10-07-after.md`):
   (median), 21 % of them `player: -1` (a mark that did not wake with no
   player's unit within reach), camp tier unknown for 0.3 %. Parse time +~14 %.
 
+### 4.21.1 — final hero healing
+
+The CLI accepts an optional scoreboard on stdin with `--scoreboard`. A
+`/parse-valve` client can pass the same object in `scoreboard`. Only
+`match_id` and the players' `hero_id`, `player_slot` and `hero_healing`
+are needed. The parser makes no network requests. It matches the replay ID,
+hero and side, and sets `heroHealingSource: "scoreboard"` for each verified
+total, including zero. Without a verified total, `heroHealing` stays the
+combat-log sum and the source field is absent, as in older versions.
+
+In 9124017036 Juggernaut cast Healing Ward 24 times. The demo records aura
+modifiers but no ward heals, and his team-data healing counter is zero.
+The final scoreboard reports 27,717. Only the total changes. `healSeconds`
+still contains just the individual events the replay actually recorded.
+
 ### 4.21.0 — creep kill track
 
 For the farm route on the site — a player's own farming loop next to the best
@@ -277,7 +294,7 @@ are additive (`objectives.go`); the only old field that changes is
   2 s** (722, 724, …): after 12:00 odd seconds have no row. Same 18 numbers.
 - `healSeconds` `[{t, src, dst, by, amount, ill?}]`: HP a healer restored to a
   hero with a named ability or item within a second; `ill: 1` = on the hero's
-  illusions. The sum over allied `dst ≠ src` is `heroHealing` exactly. Heals the
+  illusions. The sum over allied `dst ≠ src` is the combat-log fallback for `heroHealing`. Heals the
   log names nothing for (`dota_unknown`, all self-heals, 62–86 % of the healing
   logged on heroes) are left out, so a hero's full self-healing is not here.
 - `illusionDamageSeconds` `[{t, a, v, d, src?}]` and `illusionKills`

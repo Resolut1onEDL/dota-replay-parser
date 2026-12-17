@@ -89,6 +89,23 @@ func postValve(body string, hdr map[string]string) *httptest.ResponseRecorder {
 
 const body123 = `{"match_id":123,"cluster":1,"salt":456}`
 
+func TestParseValveScoreboard(t *testing.T) {
+	vaultSetup(t)
+	writeParser(t, `[ "$2" = "--scoreboard" ] || exit 1
+cat`)
+	// Each request supplies its own total, including on a vault hit.
+	for i, source := range []string{"stored", "hit", ""} {
+		if source == "" {
+			vlt = nil
+		}
+		board := fmt.Sprintf(`{"match_id":123,"players":[{"hero_id":8,"player_slot":128,"hero_healing":%d}]}`, i)
+		w := postValve(strings.TrimSuffix(body123, "}")+`,"scoreboard":`+board+"}", nil)
+		if w.Code != 200 || w.Header().Get("X-Vault") != source || w.Body.String() != board {
+			t.Fatalf("scoreboard via %q: %d %q X-Vault=%q", source, w.Code, w.Body.String(), w.Header().Get("X-Vault"))
+		}
+	}
+}
+
 func TestParseValveMissStoresThenHitSkipsValve(t *testing.T) {
 	mem, vf := vaultSetup(t)
 	w := postValve(body123, map[string]string{"X-Vault-Kind": "student", "X-Vault-Patch": "60", "X-Vault-Account": "1550818411", "X-Vault-Source": "autoparse"})
@@ -361,7 +378,7 @@ func TestVaultOffLeavesTheParserEnvironmentAlone(t *testing.T) {
 	writeParser(t, `printf '{"marker":"%s"}' "$PARSER_TEST_MARKER"`)
 	dem := filepath.Join(t.TempDir(), "x.dem")
 	os.WriteFile(dem, []byte("PBDEMS2"), 0600)
-	out, _, err := runParser(context.Background(), dem)
+	out, _, err := runParser(context.Background(), dem, nil)
 	if err != nil || string(out) != `{"marker":"inherited"}` {
 		t.Fatalf("out=%s err=%v", out, err)
 	}
@@ -376,7 +393,7 @@ func TestParserChildSeesNoSecrets(t *testing.T) {
 	writeParser(t, `printf '{"env":"'; env | tr '\n' ';'; printf '"}'`)
 	dem := filepath.Join(t.TempDir(), "x.dem")
 	os.WriteFile(dem, []byte("PBDEMS2"), 0600)
-	out, _, err := runParser(context.Background(), dem)
+	out, _, err := runParser(context.Background(), dem, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

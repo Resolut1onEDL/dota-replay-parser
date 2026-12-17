@@ -27,7 +27,7 @@ func TestParsedResponseGivesUpOnAClientThatStopsReading(t *testing.T) {
 	t.Run("serveParsed", func(t *testing.T) {
 		lifecycleSetup(t, 1)
 		writeParser(t, fmt.Sprintf("head -c %d /dev/zero", unreadResponseBytes))
-		checkWriteGivesUp(t, func(w http.ResponseWriter) { serveParsed(t.Context(), w, "unused.dem", 0) })
+		checkWriteGivesUp(t, func(w http.ResponseWriter) { serveParsed(t.Context(), w, "unused.dem", 0, nil) })
 	})
 }
 

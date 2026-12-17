@@ -187,7 +187,7 @@ func handleParseValveVault(w http.ResponseWriter, r *http.Request, req valveReq,
 			log.Printf("vault: merge meta %d: %v", req.MatchID, err)
 		}
 		if !obj.Meta.Corrupt {
-			switch outcome, perr := serveFromVault(w, r, req.MatchID, obj.Meta); outcome {
+			switch outcome, perr := serveFromVault(w, r, req, obj.Meta); outcome {
 			case vaultServed:
 				return
 			case vaultParseFailed:
@@ -242,7 +242,7 @@ func handleParseValveVault(w http.ResponseWriter, r *http.Request, req valveReq,
 	defer os.Remove(demPath)
 	log.Printf("parse-valve: downloaded+unpacked %d MB in %s", size>>20, dl.Elapsed.Round(time.Millisecond))
 
-	out, parseDur, perr := runParser(ctx, demPath)
+	out, parseDur, perr := runParser(ctx, demPath, req.Scoreboard)
 
 	// A download that decodes into a demo is kept either way (Valve replays
 	// expire). Anything else (an HTML error page served with 200, a stream
@@ -302,7 +302,8 @@ const (
 // them), vaultParseFailed with the parser's error for a replay the parser of
 // this version has not yet been seen to reject (flagged bad now, so the next
 // request does not go back to Valve again).
-func serveFromVault(w http.ResponseWriter, r *http.Request, id int64, have vault.Meta) (vaultOutcome, error) {
+func serveFromVault(w http.ResponseWriter, r *http.Request, req valveReq, have vault.Meta) (vaultOutcome, error) {
+	id := req.MatchID
 	ctx := r.Context()
 	start := time.Now()
 	rc, _, err := vlt.Open(ctx, id)
@@ -339,7 +340,7 @@ func serveFromVault(w http.ResponseWriter, r *http.Request, id int64, have vault
 	dl := time.Since(start)
 	log.Printf("parse-valve: vault hit %d, unpacked %d MB in %s", id, size>>20, dl.Round(time.Millisecond))
 
-	out, parseDur, perr := runParser(ctx, demPath)
+	out, parseDur, perr := runParser(ctx, demPath, req.Scoreboard)
 	if perr != nil {
 		if parseExitFailure(ctx, perr) {
 			if have.BadFor(parserVersion) {
